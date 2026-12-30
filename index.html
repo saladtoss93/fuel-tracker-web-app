@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Crosstrek Fuel Eco Tracker</title>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a; --card: #1e293b; --border: #334155;
+      --text: #f8fafc; --muted: #94a3b8; --accent: #14b8a6;
+      --accent-hover: #0d9488; --warn: #f59e0b; --danger: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.5; padding: 16px;
+      max-width: 960px; margin: 0 auto;
+    }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+    h1 { font-size: 1.35rem; font-weight: 700; }
+    .sub { color: var(--muted); font-size: 0.85rem; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 12px; padding: 16px; margin-bottom: 16px;
+    }
+    .card h2 { font-size: 1rem; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; }
+    .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .kpi { background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+    .kpi .label { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi .val { font-size: 1.2rem; font-weight: 700; margin-top: 2px; }
+    .kpi .note { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+    .btn {
+      background: var(--accent); color: #042f2e; border: none; border-radius: 8px;
+      padding: 9px 14px; font-weight: 600; font-size: 0.88rem; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    .btn:hover { background: var(--accent-hover); color: #fff; }
+    .btn.secondary { background: #334155; color: var(--text); }
+    .btn.secondary:hover { background: #475569; }
+    .btn.small { padding: 6px 10px; font-size: 0.8rem; }
+    .photo-box {
+      border: 1px dashed var(--border); border-radius: 10px; padding: 12px;
+      display: flex; flex-direction: column; gap: 8px; background: rgba(15, 23, 42, 0.35);
+    }
+    .photo-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .ocr-status { font-size: 0.78rem; color: var(--muted); min-height: 1.1em; }
+    label.field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: var(--muted); }
+    input, select {
+      background: #0f172a; border: 1px solid var(--border); border-radius: 8px;
+      color: var(--text); padding: 8px 10px; font-size: 0.92rem; width: 100%;
+    }
+    input:focus, select:focus { outline: 2px solid var(--accent); border-color: transparent; }
+    .preview-bar {
+      display: flex; flex-wrap: wrap; gap: 16px; padding: 10px 12px; margin-top: 12px;
+      background: rgba(20, 184, 166, 0.1); border: 1px solid rgba(20, 184, 166, 0.3);
+      border-radius: 8px; font-size: 0.85rem;
+    }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    th, td { text-align: right; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.75rem; text-transform: uppercase; }
+    .toast { font-size: 0.84rem; margin-top: 8px; min-height: 1.2em; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Crosstrek Fuel Eco Tracker</h1>
+      <div class="sub" id="syncStatus">Not connected to Google Sheets yet</div>
+    </div>
+    <div style="display:flex; gap:8px;">
+      <button class="btn secondary small" id="refreshBtn">↻ Sync Sheet</button>
+      <button class="btn secondary small" id="toggleSettingsBtn">⚙ Sheet URL</button>
+    </div>
+  </header>
+
+  <section class="card hidden" id="settingsCard">
+    <h2>Google Sheets Sync Settings</h2>
+    <div class="row" style="grid-template-columns: 1fr auto; align-items: end;">
+      <label class="field">
+        Apps Script Web App URL (ends in /exec)
+        <input type="url" id="scriptUrlInput" placeholder="https://script.google.com/macros/s/.../exec" />
+      </label>
+      <button class="btn" id="saveUrlBtn">Save &amp; Sync</button>
+    </div>
+  </section>
+
+  <!-- Quick Entry Card -->
+  <section class="card">
+    <h2>Log Fill-Up <span class="sub">Photos are read in memory and deleted immediately</span></h2>
+    <div class="row" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin-bottom: 12px;">
+      <div class="photo-box">
+        <strong>1. Gauge Cluster Photo</strong>
+        <div class="sub">Reads Trip Distance (km) &amp; Displayed Eco (L/100km)</div>
+        <div class="photo-actions">
+          <label class="btn small">
+            📷 Take Photo
+            <input type="file" accept="image/*" capture="environment" class="hidden" id="clusterCamera" />
+          </label>
+          <label class="btn secondary small">
+            ⬆ Upload Photo
+            <input type="file" accept="image/*" class="hidden" id="clusterUpload" />
+          </label>
+        </div>
+        <div class="ocr-status" id="clusterStatus"></div>
+      </div>
+
+      <div class="photo-box">
+        <strong>2. Gas Pump Photo</strong>
+        <div class="sub">Reads Liters Pumped (L) &amp; Total Paid ($)</div>
+        <div class="photo-actions">
+          <label class="btn small">
+            📷 Take Photo
+            <input type="file" accept="image/*" capture="environment" class="hidden" id="pumpCamera" />
+          </label>
+          <label class="btn secondary small">
+            ⬆ Upload Photo
+            <input type="file" accept="image/*" class="hidden" id="pumpUpload" />
+          </label>
+        </div>
+        <div class="ocr-status" id="pumpStatus"></div>
+      </div>
+    </div>
+
+    <div class="row">
+      <label class="field">Date<input type="date" id="inDate" /></label>
+      <label class="field">Trip Distance (km)<input type="number" step="0.01" id="inDist" placeholder="e.g. 485.2" /></label>
+      <label class="field">Car Display (L/100km)<input type="number" step="0.1" id="inDisp" placeholder="e.g. 8.8" /></label>
+      <label class="field">Liters Pumped (L)<input type="number" step="0.001" id="inLiters" placeholder="e.g. 44.120" /></label>
+      <label class="field">Total Paid ($)<input type="number" step="0.01" id="inPaid" placeholder="Optional" /></label>
+    </div>
+
+    <div class="preview-bar" id="livePreview">
+      <span>Calc Eco: <strong id="prevCalc">—</strong></span>
+      <span>Deviation: <strong id="prevDev">—</strong></span>
+      <span>Price/L: <strong id="prevPrice">—</strong></span>
+    </div>
+
+    <div style="display:flex; align-items:center; gap:12px; margin-top:12px; flex-wrap:wrap;">
+      <button class="btn" id="saveEntryBtn">Save Fill-Up to Google Sheet</button>
+      <span class="toast" id="entryToast"></span>
+    </div>
+  </section>
+
+  <!-- Lifetime Stats -->
+  <section class="card">
+    <h2>Lifetime Stats <span class="sub" id="lifetimeSpan">—</span></h2>
+    <div class="row">
+      <div class="kpi"><div class="label">Total Distance</div><div class="val" id="ltKm">—</div><div class="note" id="ltFills">—</div></div>
+      <div class="kpi"><div class="label">Total Fuel</div><div class="val" id="ltLiters">—</div><div class="note" id="ltAvgDay">—</div></div>
+      <div class="kpi"><div class="label">Calc Eco (Weighted)</div><div class="val" id="ltCalc">—</div><div class="note" id="ltBestWorst">—</div></div>
+      <div class="kpi"><div class="label">Display Eco (Weighted)</div><div class="val" id="ltDisp">—</div><div class="note" id="ltDev">—</div></div>
+      <div class="kpi"><div class="label">Tracked Spend</div><div class="val" id="ltSpend">—</div><div class="note" id="ltAvgPrice">—</div></div>
+    </div>
+  </section>
+
+  <!-- Time Span Dashboard -->
+  <section class="card">
+    <h2>Time-Span Analysis</h2>
+    <div class="tabs">
+      <select id="spanPreset" style="width:auto;">
+        <option value="all">All Time</option>
+        <option value="ytd">Year to Date</option>
+        <option value="90">Last 90 Days</option>
+        <option value="30">Last 30 Days</option>
+        <option value="custom">Custom Range</option>
+      </select>
+      <input type="date" id="customStart" class="hidden" style="width:auto;" />
+      <input type="date" id="customEnd" class="hidden" style="width:auto;" />
+    </div>
+    <div class="row" style="margin-bottom:14px;">
+      <div class="kpi"><div class="label">Span Distance</div><div class="val" id="spKm">—</div><div class="note" id="spFills">—</div></div>
+      <div class="kpi"><div class="label">Avg / Day</div><div class="val" id="spDay">—</div><div class="note" id="spLiters">—</div></div>
+      <div class="kpi"><div class="label">Calc Eco</div><div class="val" id="spCalc">—</div></div>
+      <div class="kpi"><div class="label">Display Eco</div><div class="val" id="spDisp">—</div></div>
+      <div class="kpi"><div class="label">Cluster Deviation</div><div class="val" id="spDev">—</div></div>
+    </div>
+    <div style="height:260px;"><canvas id="ecoChart"></canvas></div>
+  </section>
+
+  <!-- Recent Logs -->
+  <section class="card">
+    <h2>Recent Fill-Ups <span class="sub">Latest 20 rows</span></h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Date</th><th>KM</th><th>Disp</th><th>Liters</th><th>Paid</th><th>$/L</th><th>Calc</th><th>Dev %</th>
+          </tr>
+        </thead>
+        <tbody id="logBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <script>
+    const URL_KEY = 'crosstrek_fuel_apps_script_url';
+    let allRows = [];
+    let ecoChart = null;
+
+    const $ = id => document.getElementById(id);
+    const todayISO = () => new Date().toISOString().slice(0, 10);
+    $('inDate').value = todayISO();
+
+    const savedUrl = localStorage.getItem(URL_KEY) || '';
+    $('scriptUrlInput').value = savedUrl;
+    if (!savedUrl) $('settingsCard').classList.remove('hidden');
+
+    $('toggleSettingsBtn').onclick = () => $('settingsCard').classList.toggle('hidden');
+    $('saveUrlBtn').onclick = () => {
+      const url = $('scriptUrlInput').value.trim();
+      if (!url) return;
+      localStorage.setItem(URL_KEY, url);
+      $('settingsCard').classList.add('hidden');
+      loadSheetData();
+    };
+    $('refreshBtn').onclick = loadSheetData;
+
+    async function loadSheetData() {
+      const url = localStorage.getItem(URL_KEY);
+      if (!url) {
+        $('syncStatus').textContent = 'Paste your Apps Script URL in Settings to connect';
+        return;
+      }
+      $('syncStatus').textContent = 'Syncing with Google Sheets...';
+      try {
+        const res = await fetch(url);
+        const json = await res.json();
+        allRows = (json.rows || [])
+          .filter(r => r.Date && Number(r.Distance_KM) > 0 && Number(r.Liters) > 0)
+          .map(r => ({
+            Date: String(r.Date).slice(0, 10),
+            Distance_KM: Number(r.Distance_KM),
+            Display_Eco: Number(r.Display_Eco),
+            Liters: Number(r.Liters),
+            Total_Paid: r.Total_Paid !== '' && r.Total_Paid != null ? Number(r.Total_Paid) : null,
+            Price_Per_L: r.Price_Per_L !== '' && r.Price_Per_L != null ? Number(r.Price_Per_L) : null,
+            Calc_Eco: (Number(r.Liters) / Number(r.Distance_KM)) * 100
+          }))
+          .sort((a, b) => a.Date.localeCompare(b.Date));
+        $('syncStatus').textContent = `Synced ${allRows.length} fill-ups from Google Sheets`;
+        renderAll();
+      } catch (err) {
+        $('syncStatus').textContent = 'Sync failed — check Apps Script deployment & permissions';
+        console.error(err);
+      }
+    }
+
+    function updatePreview() {
+      const d = parseFloat($('inDist').value);
+      const disp = parseFloat($('inDisp').value);
+      const l = parseFloat($('inLiters').value);
+      const p = parseFloat($('inPaid').value);
+      if (d > 0 && l > 0) {
+        const calc = (l / d) * 100;
+        $('prevCalc').textContent = `${calc.toFixed(2)} L/100km`;
+        if (disp > 0) {
+          const dev = ((calc - disp) / disp) * 100;
+          const diff = calc - disp;
+          $('prevDev').textContent = `${diff >= 0 ? '+' : ''}${diff.toFixed(2)} (${dev >= 0 ? '+' : ''}${dev.toFixed(1)}%)`;
+        } else {
+          $('prevDev').textContent = '—';
+        }
+      } else {
+        $('prevCalc').textContent = '—';
+        $('prevDev').textContent = '—';
+      }
+      $('prevPrice').textContent = (p > 0 && l > 0) ? `$${(p / l).toFixed(3)}/L` : '—';
+    }
+    ['inDist', 'inDisp', 'inLiters', 'inPaid'].forEach(id => $(id).addEventListener('input', updatePreview));
+
+    // In-memory OCR only — images are immediately discarded after reading
+    async function runOcr(fileInput, statusEl, mode) {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      statusEl.textContent = 'Reading image in memory...';
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        const { data: { text } } = await Tesseract.recognize(objectUrl, 'eng');
+        const nums = (text.match(/\d+[.,]\d+|\d{3,4}/g) || [])
+          .map(s => parseFloat(s.replace(',', '.')))
+          .filter(n => !Number.isNaN(n));
+
+        if (mode === 'cluster') {
+          const dist = nums.find(n => n >= 50 && n <= 1200);
+          const eco = nums.find(n => n >= 4 && n <= 20 && n !== dist);
+          if (dist) $('inDist').value = dist;
+          if (eco) $('inDisp').value = eco;
+          statusEl.textContent = `Parsed: dist=${dist ?? '?'}, eco=${eco ?? '?'} (photo deleted)`;
+        } else {
+          const liters = nums.find(n => n >= 5 && n <= 75);
+          const paid = nums.find(n => n >= 10 && n <= 180 && n !== liters);
+          if (liters) $('inLiters').value = liters;
+          if (paid) $('inPaid').value = paid;
+          statusEl.textContent = `Parsed: L=${liters ?? '?'}, $=${paid ?? '?'} (photo deleted)`;
+        }
+        updatePreview();
+      } catch (e) {
+        statusEl.textContent = 'Could not read image clearly — please enter manually.';
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+        fileInput.value = ''; // Discard file reference immediately
+      }
+    }
+
+    $('clusterCamera').addEventListener('change', e => runOcr(e.target, $('clusterStatus'), 'cluster'));
+    $('clusterUpload').addEventListener('change', e => runOcr(e.target, $('clusterStatus'), 'cluster'));
+    $('pumpCamera').addEventListener('change', e => runOcr(e.target, $('pumpStatus'), 'pump'));
+    $('pumpUpload').addEventListener('change', e => runOcr(e.target, $('pumpStatus'), 'pump'));
+
+    $('saveEntryBtn').onclick = async () => {
+      const url = localStorage.getItem(URL_KEY);
+      if (!url) return alert('Please configure your Apps Script URL first.');
+      const payload = {
+        Date: $('inDate').value,
+        Distance_KM: $('inDist').value,
+        Display_Eco: $('inDisp').value,
+        Liters: $('inLiters').value,
+        Total_Paid: $('inPaid').value
+      };
+      if (!payload.Date || !payload.Distance_KM || !payload.Display_Eco || !payload.Liters) {
+        $('entryToast').textContent = 'Fill in Date, Distance, Display Eco, and Liters.';
+        return;
+      }
+      $('entryToast').textContent = 'Saving to Google Sheet...';
+      try {
+        await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload)
+        });
+        $('entryToast').textContent = 'Saved! Syncing...';
+        ['inDist', 'inDisp', 'inLiters', 'inPaid'].forEach(id => $(id).value = '');
+        updatePreview();
+        await loadSheetData();
+        $('entryToast').textContent = 'Logged to Google Sheets.';
+      } catch (err) {
+        $('entryToast').textContent = 'Error saving — check network or Apps Script URL.';
+      }
+    };
+
+    function calcSummary(rows) {
+      if (!rows.length) return null;
+      const km = rows.reduce((s, r) => s + r.Distance_KM, 0);
+      const liters = rows.reduce((s, r) => s + r.Liters, 0);
+      const calcEco = (liters / km) * 100;
+      const dispEco = rows.reduce((s, r) => s + r.Display_Eco * r.Distance_KM, 0) / km;
+      const devPct = ((calcEco - dispEco) / dispEco) * 100;
+      const days = Math.max(1, Math.round((new Date(rows[rows.length - 1].Date) - new Date(rows[0].Date)) / 86400000));
+      const spendRows = rows.filter(r => r.Total_Paid != null);
+      const totalSpend = spendRows.reduce((s, r) => s + r.Total_Paid, 0);
+      const spendLiters = spendRows.reduce((s, r) => s + r.Liters, 0);
+      const best = rows.reduce((a, b) => a.Calc_Eco < b.Calc_Eco ? a : b);
+      const worst = rows.reduce((a, b) => a.Calc_Eco > b.Calc_Eco ? a : b);
+      return { km, liters, calcEco, dispEco, devPct, days, kmPerDay: km / days, totalSpend, spendLiters, best, worst };
+    }
+
+    function renderAll() {
+      const lt = calcSummary(allRows);
+      if (lt) {
+        $('lifetimeSpan').textContent = `${allRows[0].Date} → ${allRows[allRows.length - 1].Date} (${lt.days.toLocaleString()} days)`;
+        $('ltKm').textContent = `${lt.km.toLocaleString(undefined, { maximumFractionDigits: 1 })} km`;
+        $('ltFills').textContent = `${allRows.length} fill-ups`;
+        $('ltLiters').textContent = `${lt.liters.toLocaleString(undefined, { maximumFractionDigits: 1 })} L`;
+        $('ltAvgDay').textContent = `${lt.kmPerDay.toFixed(1)} km/day avg`;
+        $('ltCalc').textContent = `${lt.calcEco.toFixed(2)} L/100`;
+        $('ltBestWorst').textContent = `Best ${lt.best.Calc_Eco.toFixed(2)} / Worst ${lt.worst.Calc_Eco.toFixed(2)}`;
+        $('ltDisp').textContent = `${lt.dispEco.toFixed(2)} L/100`;
+        $('ltDev').textContent = `Cluster ${lt.devPct >= 0 ? '+' : ''}${lt.devPct.toFixed(1)}% vs actual`;
+        $('ltSpend').textContent = lt.totalSpend > 0 ? `$${lt.totalSpend.toLocaleString(undefined, { maximumFractionDigits: 2 })}` : '$0.00';
+        $('ltAvgPrice').textContent = lt.spendLiters > 0 ? `Avg $${(lt.totalSpend / lt.spendLiters).toFixed(3)}/L` : 'Starts with new entries';
+      }
+      renderSpan();
+      renderTable();
+    }
+
+    function getSpanRows() {
+      const preset = $('spanPreset').value;
+      if (preset === 'all' || !allRows.length) return allRows;
+      const now = new Date();
+      let startStr = '0000-01-01', endStr = '9999-12-31';
+      if (preset === 'ytd') startStr = `${now.getFullYear()}-01-01`;
+      else if (preset === '90') startStr = new Date(now - 90 * 86400000).toISOString().slice(0, 10);
+      else if (preset === '30') startStr = new Date(now - 30 * 86400000).toISOString().slice(0, 10);
+      else if (preset === 'custom') {
+        startStr = $('customStart').value || startStr;
+        endStr = $('customEnd').value || endStr;
+      }
+      return allRows.filter(r => r.Date >= startStr && r.Date <= endStr);
+    }
+
+    $('spanPreset').onchange = () => {
+      const show = $('spanPreset').value === 'custom';
+      $('customStart').classList.toggle('hidden', !show);
+      $('customEnd').classList.toggle('hidden', !show);
+      renderSpan();
+    };
+    $('customStart').onchange = renderSpan;
+    $('customEnd').onchange = renderSpan;
+
+    function renderSpan() {
+      const rows = getSpanRows();
+      const s = calcSummary(rows);
+      if (!s) return;
+      $('spKm').textContent = `${s.km.toLocaleString(undefined, { maximumFractionDigits: 1 })} km`;
+      $('spFills').textContent = `${rows.length} fill-ups`;
+      $('spDay').textContent = `${s.kmPerDay.toFixed(1)} km`;
+      $('spLiters').textContent = `${s.liters.toFixed(1)} L used`;
+      $('spCalc').textContent = `${s.calcEco.toFixed(2)}`;
+      $('spDisp').textContent = `${s.dispEco.toFixed(2)}`;
+      $('spDev').textContent = `${s.devPct >= 0 ? '+' : ''}${s.devPct.toFixed(1)}%`;
+
+      const ctx = $('ecoChart').getContext('2d');
+      if (ecoChart) ecoChart.destroy();
+      const chartRows = rows.slice(-60);
+      ecoChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: chartRows.map(r => r.Date),
+          datasets: [
+            { label: 'Calculated (L/100km)', data: chartRows.map(r => Number(r.Calc_Eco.toFixed(2))), borderColor: '#14b8a6', tension: 0.25, pointRadius: 2 },
+            { label: 'Car Display (L/100km)', data: chartRows.map(r => r.Display_Eco), borderColor: '#f59e0b', tension: 0.25, pointRadius: 2 }
+          ]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          plugins: { legend: { labels: { color: '#cbd5e1' } } },
+          scales: {
+            x: { ticks: { color: '#94a3b8', maxTicksLimit: 8 }, grid: { color: 'rgba(148,163,184,0.1)' } },
+            y: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.1)' } }
+          }
+        }
+      });
+    }
+
+    function renderTable() {
+      const recent = [...allRows].reverse().slice(0, 20);
+      $('logBody').innerHTML = recent.map(r => {
+        const dev = ((r.Calc_Eco - r.Display_Eco) / r.Display_Eco) * 100;
+        const paid = r.Total_Paid != null ? `$${r.Total_Paid.toFixed(2)}` : '—';
+        const ppl = r.Price_Per_L != null ? `$${r.Price_Per_L.toFixed(3)}` : '—';
+        return `<tr>
+          <td>${r.Date}</td>
+          <td>${r.Distance_KM.toFixed(1)}</td>
+          <td>${r.Display_Eco.toFixed(1)}</td>
+          <td>${r.Liters.toFixed(3)}</td>
+          <td>${paid}</td>
+          <td>${ppl}</td>
+          <td><strong>${r.Calc_Eco.toFixed(2)}</strong></td>
+          <td>${dev >= 0 ? '+' : ''}${dev.toFixed(1)}%</td>
+        </tr>`;
+      }).join('');
+    }
+
+    if (savedUrl) loadSheetData();
+  </script>
+</body>
+</html>
