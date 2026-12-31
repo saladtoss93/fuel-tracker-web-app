@@ -6,6 +6,7 @@
   <title>Crosstrek Fuel Eco Tracker</title>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/exifr/dist/lite.umd.js"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -180,7 +181,7 @@
         <!-- Gauge Cluster Photo -->
         <div class="scan-box">
           <strong>1. Gauge Cluster Photo</strong>
-          <div style="font-size:0.78rem; color:var(--muted);">Reads Trip Distance, Display L/100 km, and optional Odometer</div>
+          <div style="font-size:0.78rem; color:var(--muted);">Reads Trip Distance, Display L/100 km, optional Odometer &amp; photo date</div>
           <div class="scan-actions">
             <label class="btn small">
               📷 Take Photo
@@ -198,7 +199,7 @@
         <!-- Gas Pump Photo -->
         <div class="scan-box">
           <strong>2. Gas Pump Photo</strong>
-          <div style="font-size:0.78rem; color:var(--muted);">Reads Liters dispensed &amp; Total Paid ($)</div>
+          <div style="font-size:0.78rem; color:var(--muted);">Reads Liters dispensed, Total Paid ($) &amp; photo date</div>
           <div class="scan-actions">
             <label class="btn small">
               📷 Take Photo
@@ -348,9 +349,16 @@
     let ecoChart = null;
     let overrideOdoValue = '';
 
-    // Set default date to today
-    const todayIso = new Date().toISOString().slice(0, 10);
-    $('inDate').value = todayIso;
+    // Format a Date object using local timezone (avoids UTC rollover on evening fill-ups)
+    function toLocalDateStr(dt) {
+      const y = dt.getFullYear();
+      const m = String(dt.getMonth() + 1).padStart(2, '0');
+      const d = String(dt.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    // Set default date to today (local time)
+    $('inDate').value = toLocalDateStr(new Date());
 
     function showToast(msg, type = '') {
       const t = $('toast');
@@ -492,7 +500,7 @@
       const months = span === '12m' ? 12 : span === '6m' ? 6 : 3;
       const cutoff = new Date(latest);
       cutoff.setMonth(cutoff.getMonth() - months);
-      const cutStr = cutoff.toISOString().slice(0, 10);
+      const cutStr = toLocalDateStr(cutoff);
       return allRows.filter(r => r.Date >= cutStr);
     }
 
@@ -715,6 +723,7 @@
     });
 
     function clearForm() {
+      $('inDate').value = toLocalDateStr(new Date());
       $('inDist').value = '';
       $('inOdo').value = '';
       $('inDisp').value = '';
@@ -729,11 +738,38 @@
     }
     $('btnClearForm').addEventListener('click', clearForm);
 
+    // ---------- EXIF / File Date Extraction (local timezone) ----------
+    async function setDateFromPhoto(file, statusEl) {
+      try {
+        let dt = null;
+        if (window.exifr) {
+          const exif = await exifr.parse(file, ['DateTimeOriginal', 'CreateDate']);
+          if (exif && (exif.DateTimeOriginal || exif.CreateDate)) {
+            dt = exif.DateTimeOriginal || exif.CreateDate;
+          }
+        }
+        if (!dt && file.lastModified) {
+          dt = new Date(file.lastModified);
+        }
+        if (dt && !isNaN(dt.getTime())) {
+          const dateStr = toLocalDateStr(dt);
+          $('inDate').value = dateStr;
+          return dateStr;
+        }
+      } catch (err) {
+        // Keep existing date if EXIF cannot be read
+        console.warn('Could not read photo date metadata:', err);
+      }
+      return null;
+    }
+
     // ---------- Client-side OCR (Zero image storage) ----------
     async function runOcr(file, mode) {
       if (!file) return;
       const statusEl = mode === 'cluster' ? $('statusCluster') : $('statusPump');
       const thumbEl = mode === 'cluster' ? $('thumbCluster') : $('thumbPump');
+
+      const detectedDate = await setDateFromPhoto(file, statusEl);
       const objUrl = URL.createObjectURL(file);
       thumbEl.src = objUrl;
       thumbEl.classList.remove('hidden');
@@ -754,21 +790,21 @@
         thumbEl.classList.add('hidden');
 
         if (mode === 'cluster') {
-          parseClusterText(text, statusEl);
+          parseClusterText(text, statusEl, detectedDate);
         } else {
-          parsePumpText(text, statusEl);
+          parsePumpText(text, statusEl, detectedDate);
         }
         updatePreview();
       } catch (err) {
         URL.revokeObjectURL(objUrl);
         thumbEl.removeAttribute('src');
         thumbEl.classList.add('hidden');
-        statusEl.textContent = 'OCR failed — please enter values manually.';
+        statusEl.textContent = 'OCR failed — please enter values manually.' + (detectedDate ? ` · Date set to ${detectedDate}` : '');
         console.error(err);
       }
     }
 
-    function parseClusterText(text, statusEl) {
+    function parseClusterText(text, statusEl, detectedDate) {
       const nums = (text.match(/\d{1,3}(?:,\d{3})+|\d+\.\d+|\d{2,6}/g) || [])
         .map(s => parseFloat(s.replace(/,/g, '')))
         .filter(n => !isNaN(n));
@@ -781,13 +817,14 @@
       if (tripMatch != null) { $('inDist').value = tripMatch.toFixed(1); found.push(`Trip ${tripMatch}`); }
       if (dispMatch != null) { $('inDisp').value = dispMatch.toFixed(1); found.push(`Eco ${dispMatch}`); }
       if (odoMatch != null) { $('inOdo').value = Math.round(odoMatch); found.push(`Odo ${Math.round(odoMatch)}`); }
+      if (detectedDate) { found.push(`Date ${detectedDate}`); }
 
       statusEl.textContent = found.length
         ? `Extracted: ${found.join(' · ')} (please verify & photo discarded)`
         : 'Could not auto-detect cluster numbers — enter manually (photo discarded).';
     }
 
-    function parsePumpText(text, statusEl) {
+    function parsePumpText(text, statusEl, detectedDate) {
       const nums = (text.match(/\d+\.\d{2,3}/g) || []).map(parseFloat).filter(n => !isNaN(n));
       let liters = null, paid = null;
 
@@ -806,6 +843,7 @@
       const found = [];
       if (liters != null) { $('inLiters').value = liters.toFixed(3); found.push(`${liters.toFixed(3)} L`); }
       if (paid != null) { $('inPaid').value = paid.toFixed(2); found.push(`$${paid.toFixed(2)}`); }
+      if (detectedDate) { found.push(`Date ${detectedDate}`); }
 
       statusEl.textContent = found.length
         ? `Extracted: ${found.join(' · ')} (please verify & photo discarded)`
